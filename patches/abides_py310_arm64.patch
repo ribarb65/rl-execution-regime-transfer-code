@@ -1,0 +1,80 @@
+diff --git a/abides-gym/abides_gym/__init__.py b/abides-gym/abides_gym/__init__.py
+index 068cd9d..8ed86e0 100644
+--- a/abides-gym/abides_gym/__init__.py
++++ b/abides-gym/abides_gym/__init__.py
+@@ -1,5 +1,9 @@
+ from gym.envs.registration import register
+-from ray.tune.registry import register_env
++
++try:  # ray/RLlib is optional (no Apple Silicon wheels for ray 1.7); only needed for RLlib registration
++    from ray.tune.registry import register_env
++except ImportError:  # pragma: no cover
++    register_env = None
+ 
+ from .envs import *
+ 
+@@ -17,14 +21,15 @@ register(
+ )
+ 
+ 
+-# REGISTER ENVS FOR RAY/RLLIB USE
++# REGISTER ENVS FOR RAY/RLLIB USE (only if ray is installed)
+ 
+-register_env(
+-    "markets-daily_investor-v0",
+-    lambda config: SubGymMarketsDailyInvestorEnv_v0(**config),
+-)
++if register_env is not None:
++    register_env(
++        "markets-daily_investor-v0",
++        lambda config: SubGymMarketsDailyInvestorEnv_v0(**config),
++    )
+ 
+-register_env(
+-    "markets-execution-v0",
+-    lambda config: SubGymMarketsExecutionEnv_v0(**config),
+-)
++    register_env(
++        "markets-execution-v0",
++        lambda config: SubGymMarketsExecutionEnv_v0(**config),
++    )
+diff --git a/abides-markets/abides_markets/models/order_size_model.py b/abides-markets/abides_markets/models/order_size_model.py
+index 2cbb39c..4711a97 100644
+--- a/abides-markets/abides_markets/models/order_size_model.py
++++ b/abides-markets/abides_markets/models/order_size_model.py
+@@ -1,7 +1,4 @@
+-import json
+-
+ import numpy as np
+-from pomegranate import GeneralMixtureModel
+ 
+ 
+ order_size = {
+@@ -91,8 +88,25 @@ order_size = {
+ 
+ 
+ class OrderSizeModel:
++    """Mixture of one log-normal and ten narrow normals (same spec as ``order_size``).
++
++    Patched for Python 3.10 / Apple Silicon: the original used pomegranate's
++    GeneralMixtureModel, which needs a C build. Sampling is done with numpy:
++    pick a component by weight, then sample it. Same distribution, but not the
++    same random-number stream as the pomegranate implementation.
++    """
++
+     def __init__(self) -> None:
+-        self.model = GeneralMixtureModel.from_json(json.dumps(order_size))
++        dists = order_size["distributions"]
++        weights = np.asarray(order_size["weights"], dtype=float)
++        self.weights = weights / weights.sum()
++        self.components = [(d["name"], d["parameters"]) for d in dists]
+ 
+     def sample(self, random_state: np.random.RandomState) -> float:
+-        return round(self.model.sample(random_state=random_state))
++        k = random_state.choice(len(self.components), p=self.weights)
++        name, (p0, p1) = self.components[k]
++        if name == "LogNormalDistribution":
++            x = random_state.lognormal(mean=p0, sigma=p1)
++        else:  # NormalDistribution
++            x = random_state.normal(loc=p0, scale=p1)
++        return round(x)
